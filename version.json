@@ -1,0 +1,9 @@
+{
+  "version": "1.2.0",
+  "publishedAt": "2027-01-01T11:47:40Z",
+  "liteUrl": "https://moyouok.com/customtranslator-updates/CustomTranslator-win-x64-lite.zip",
+  "liteSha256": "BF2ADA0B253C38877B72C3C062E5FB04E8FB246B1ABC06FBD2B584CF4B470863",
+  "standaloneUrl": "https://moyouok.com/customtranslator-updates/CustomTranslator-win-x64-standalone.zip",
+  "standaloneSha256": "E39BF951252494062ADC93F1DE1BCE8F95C83EF9494D301162C2E114D1225D0E",
+  "releaseNotes": "1. 全新 Fluent 圆角卡片式界面与自适应高分屏布局\n2. 新增浅色 / 深色双主题切换（支持 Windows 深色标题栏）与窗口置顶开关\n3. 新增实时字数统计、翻译耗时显示、一键复制译文及清空按钮"
+}
