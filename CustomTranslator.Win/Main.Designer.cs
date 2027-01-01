@@ -1,4 +1,4 @@
-﻿namespace CustomTranslator.Win
+namespace CustomTranslator.Win
 {
     partial class Main
     {
@@ -146,11 +146,36 @@
             this.btnListen.UseVisualStyleBackColor = true;
             this.btnListen.Visible = false;
             // 
+            // btnCheckUpdate
+            // 
+            this.btnCheckUpdate = new System.Windows.Forms.Button();
+            this.btnCheckUpdate.Anchor = ((System.Windows.Forms.AnchorStyles)((System.Windows.Forms.AnchorStyles.Bottom | System.Windows.Forms.AnchorStyles.Left)));
+            this.btnCheckUpdate.Location = new System.Drawing.Point(12, 498);
+            this.btnCheckUpdate.Name = "btnCheckUpdate";
+            this.btnCheckUpdate.Size = new System.Drawing.Size(82, 22);
+            this.btnCheckUpdate.TabIndex = 10;
+            this.btnCheckUpdate.Text = "检查更新";
+            this.btnCheckUpdate.UseVisualStyleBackColor = true;
+            this.btnCheckUpdate.Click += new System.EventHandler(this.btnCheckUpdate_Click);
+            // 
+            // lblUpdateStatus
+            // 
+            this.lblUpdateStatus = new System.Windows.Forms.Label();
+            this.lblUpdateStatus.Anchor = ((System.Windows.Forms.AnchorStyles)((System.Windows.Forms.AnchorStyles.Bottom | System.Windows.Forms.AnchorStyles.Left)));
+            this.lblUpdateStatus.AutoSize = true;
+            this.lblUpdateStatus.Location = new System.Drawing.Point(102, 502);
+            this.lblUpdateStatus.Name = "lblUpdateStatus";
+            this.lblUpdateStatus.Size = new System.Drawing.Size(0, 15);
+            this.lblUpdateStatus.TabIndex = 11;
+            this.lblUpdateStatus.Text = "";
+            // 
             // Main
             // 
             this.AutoScaleDimensions = new System.Drawing.SizeF(7F, 15F);
             this.AutoScaleMode = System.Windows.Forms.AutoScaleMode.Font;
             this.ClientSize = new System.Drawing.Size(600, 531);
+            this.Controls.Add(this.lblUpdateStatus);
+            this.Controls.Add(this.btnCheckUpdate);
             this.Controls.Add(this.btnListen);
             this.Controls.Add(this.label1);
             this.Controls.Add(this.richTextBox3);
@@ -182,5 +207,7 @@
         private RichTextBox richTextBox3;
         private Label label1;
         private Button btnListen;
+        private Button btnCheckUpdate;
+        private Label lblUpdateStatus;
     }
 }

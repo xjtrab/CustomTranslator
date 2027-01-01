@@ -20,6 +20,7 @@ namespace CustomTranslator.Win
         private string azureEndpoint = "https://api.cognitive.microsofttranslator.com";
         private string azureSubscriptionKey = "6ce115202ae949d39a36fe506777b502";
         private string azureRegion = "eastasia";
+        private string updateManifestUrl = UpdateService.DefaultPrimaryManifestUrl;
         private string customApiUrl = string.Empty;
         private string? OpenAIKey = Environment.GetEnvironmentVariable("OpenAIKey")
             ?? Environment.GetEnvironmentVariable("OPENAI_API_KEY");
@@ -28,11 +29,13 @@ namespace CustomTranslator.Win
         private string currentKey = string.Empty;
         private DateTime currentTime = DateTime.UtcNow;
         private OpenAIAPI? openAIAPI = null;
+        private bool isUpdating = false;
 
         public Main()
         {
             LoadLocalSettings();
             InitializeComponent();
+            this.Text = $"CustomTranslator v{UpdateService.GetCurrentVersionString()}";
 
             try
             {
@@ -50,7 +53,127 @@ namespace CustomTranslator.Win
                 openAIAPI = new OpenAIAPI(OpenAIKey);
             }
 
+            this.Shown += Main_Shown;
             this.FormClosing += Main_FormClosing;
+        }
+
+        private async void Main_Shown(object? sender, EventArgs e)
+        {
+            await Task.Delay(1200);
+            await CheckAndPromptUpdateAsync(isManual: false);
+        }
+
+        private async void btnCheckUpdate_Click(object? sender, EventArgs e)
+        {
+            await CheckAndPromptUpdateAsync(isManual: true);
+        }
+
+        private async Task CheckAndPromptUpdateAsync(bool isManual)
+        {
+            if (isUpdating || this.IsDisposed)
+            {
+                return;
+            }
+
+            try
+            {
+                if (isManual)
+                {
+                    btnCheckUpdate.Enabled = false;
+                    lblUpdateStatus.Text = "正在检查更新...";
+                }
+
+                var check = await UpdateService.CheckForUpdateAsync(updateManifestUrl);
+                if (this.IsDisposed) return;
+
+                if (!string.IsNullOrWhiteSpace(check.ErrorMessage))
+                {
+                    lblUpdateStatus.Text = string.Empty;
+                    if (isManual)
+                    {
+                        MessageBox.Show(
+                            $"检查更新失败：{check.ErrorMessage}",
+                            "在线升级",
+                            MessageBoxButtons.OK,
+                            MessageBoxIcon.Warning);
+                    }
+                    return;
+                }
+
+                if (!check.HasUpdate || check.Manifest == null)
+                {
+                    lblUpdateStatus.Text = isManual ? $"已是最新版 v{UpdateService.GetCurrentVersionString()}" : string.Empty;
+                    if (isManual)
+                    {
+                        MessageBox.Show(
+                            $"当前已是最新版本 (v{UpdateService.GetCurrentVersionString()})。",
+                            "在线升级",
+                            MessageBoxButtons.OK,
+                            MessageBoxIcon.Information);
+                    }
+                    return;
+                }
+
+                lblUpdateStatus.Text = $"发现新版本 v{check.Manifest.version}";
+                string notes = string.IsNullOrWhiteSpace(check.Manifest.releaseNotes)
+                    ? "包含功能优化与问题修复。"
+                    : check.Manifest.releaseNotes;
+
+                var confirm = MessageBox.Show(
+                    $"发现新版本 v{check.Manifest.version}（当前版本 v{UpdateService.GetCurrentVersionString()}）：\n\n{notes}\n\n是否立即一键下载并重启升级？（本地 appsettings.json 配置会自动保留）",
+                    "发现在线更新",
+                    MessageBoxButtons.YesNo,
+                    MessageBoxIcon.Information);
+
+                if (confirm != DialogResult.Yes)
+                {
+                    return;
+                }
+
+                isUpdating = true;
+                btnCheckUpdate.Enabled = false;
+
+                var progress = new Progress<string>(msg =>
+                {
+                    if (!this.IsDisposed)
+                    {
+                        lblUpdateStatus.Text = msg;
+                    }
+                });
+
+                await UpdateService.DownloadAndApplyUpdateAsync(check.Manifest, progress);
+
+                try
+                {
+                    k_hook?.Stop(false);
+                }
+                catch
+                {
+                    // Ignore hook unhook errors on restart
+                }
+
+                Application.Exit();
+            }
+            catch (Exception ex)
+            {
+                isUpdating = false;
+                if (!this.IsDisposed)
+                {
+                    lblUpdateStatus.Text = "升级失败";
+                    MessageBox.Show(
+                        $"在线升级失败：{ex.Message}",
+                        "在线升级错误",
+                        MessageBoxButtons.OK,
+                        MessageBoxIcon.Error);
+                }
+            }
+            finally
+            {
+                if (!isUpdating && !this.IsDisposed)
+                {
+                    btnCheckUpdate.Enabled = true;
+                }
+            }
         }
 
         private void LoadLocalSettings()
@@ -72,6 +195,9 @@ namespace CustomTranslator.Win
                         if (azureSection.TryGetProperty("Region", out var rg) && !string.IsNullOrWhiteSpace(rg.GetString()))
                             azureRegion = rg.GetString()!;
                     }
+
+                    if (root.TryGetProperty("UpdateManifestUrl", out var updProp) && !string.IsNullOrWhiteSpace(updProp.GetString()))
+                        updateManifestUrl = updProp.GetString()!;
 
                     if (root.TryGetProperty("CustomApiUrl", out var apiProp) && !string.IsNullOrWhiteSpace(apiProp.GetString()))
                         customApiUrl = apiProp.GetString()!;
@@ -98,7 +224,7 @@ namespace CustomTranslator.Win
         {
             try
             {
-                k_hook?.Stop();
+                k_hook?.Stop(false);
             }
             catch
             {
