@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Runtime.InteropServices;
@@ -17,11 +17,11 @@ namespace CustomTranslator.Win
         public event KeyPressEventHandler KeyPressEvent;
         public event KeyEventHandler KeyUpEvent;
 
-        public delegate int HookProc(int nCode, Int32 wParam, IntPtr lParam);
-        static int hKeyboardHook = 0; //声明键盘钩子处理的初始值
+        public delegate IntPtr HookProc(int nCode, Int32 wParam, IntPtr lParam);
+        static IntPtr hKeyboardHook = IntPtr.Zero; //声明键盘钩子处理的初始值
         //值在Microsoft SDK的Winuser.h里查询
         public const int WH_KEYBOARD_LL = 13;   //线程键盘钩子监听鼠标消息设为2，全局键盘监听鼠标消息设为13
-        HookProc KeyboardHookProcedure; //声明KeyboardHookProcedure作为HookProc类型
+        HookProc? KeyboardHookProcedure; //声明KeyboardHookProcedure作为HookProc类型
         //键盘结构
         [StructLayout(LayoutKind.Sequential)]
         public class KeyboardHookStruct
@@ -33,34 +33,39 @@ namespace CustomTranslator.Win
             public int dwExtraInfo; // 指定额外信息相关的信息
         }
         //使用此功能，安装了一个钩子
-        [DllImport("user32.dll", CharSet = CharSet.Auto, CallingConvention = CallingConvention.StdCall)]
-        public static extern int SetWindowsHookEx(int idHook, HookProc lpfn, IntPtr hInstance, int threadId);
+        [DllImport("user32.dll", CharSet = CharSet.Auto, CallingConvention = CallingConvention.StdCall, SetLastError = true)]
+        public static extern IntPtr SetWindowsHookEx(int idHook, HookProc lpfn, IntPtr hInstance, int threadId);
 
 
         //调用此函数卸载钩子
-        [DllImport("user32.dll", CharSet = CharSet.Auto, CallingConvention = CallingConvention.StdCall)]
-        public static extern bool UnhookWindowsHookEx(int idHook);
+        [DllImport("user32.dll", CharSet = CharSet.Auto, CallingConvention = CallingConvention.StdCall, SetLastError = true)]
+        public static extern bool UnhookWindowsHookEx(IntPtr idHook);
 
 
         //使用此功能，通过信息钩子继续下一个钩子
         [DllImport("user32.dll", CharSet = CharSet.Auto, CallingConvention = CallingConvention.StdCall)]
-        public static extern int CallNextHookEx(int idHook, int nCode, Int32 wParam, IntPtr lParam);
+        public static extern IntPtr CallNextHookEx(IntPtr idHook, int nCode, Int32 wParam, IntPtr lParam);
 
         // 取得当前线程编号（线程钩子需要用到）
         [DllImport("kernel32.dll")]
         static extern int GetCurrentThreadId();
 
         //使用WINDOWS API函数代替获取当前实例的函数,防止钩子失效
-        [DllImport("kernel32.dll")]
-        public static extern IntPtr GetModuleHandle(string name);
+        [DllImport("kernel32.dll", CharSet = CharSet.Auto)]
+        public static extern IntPtr GetModuleHandle(string? name);
 
         public void Start()
         {
             // 安装键盘钩子
-            if (hKeyboardHook == 0)
+            if (hKeyboardHook == IntPtr.Zero)
             {
                 KeyboardHookProcedure = new HookProc(KeyboardHookProc);
-                hKeyboardHook = SetWindowsHookEx(WH_KEYBOARD_LL, KeyboardHookProcedure, GetModuleHandle(System.Diagnostics.Process.GetCurrentProcess().MainModule.ModuleName), 0);
+                IntPtr moduleHandle = GetModuleHandle(null);
+                hKeyboardHook = SetWindowsHookEx(WH_KEYBOARD_LL, KeyboardHookProcedure, moduleHandle, 0);
+                if (hKeyboardHook == IntPtr.Zero)
+                {
+                    hKeyboardHook = SetWindowsHookEx(WH_KEYBOARD_LL, KeyboardHookProcedure, IntPtr.Zero, 0);
+                }
                 //hKeyboardHook = SetWindowsHookEx(WH_KEYBOARD_LL, KeyboardHookProcedure, Marshal.GetHINSTANCE(Assembly.GetExecutingAssembly().GetModules()[0]), 0);
                 //************************************
                 //键盘线程钩子
@@ -77,25 +82,25 @@ namespace CustomTranslator.Win
                 //如果为0，钩子子程与所有的线程关联，即为全局钩子
                 //************************************
                 //如果SetWindowsHookEx失败
-                if (hKeyboardHook == 0)
+                if (hKeyboardHook == IntPtr.Zero)
                 {
-                    Stop();
+                    Stop(false);
                     throw new Exception("安装键盘钩子失败");
                 }
             }
         }
-        public void Stop()
+        public void Stop(bool throwOnError = true)
         {
             bool retKeyboard = true;
 
 
-            if (hKeyboardHook != 0)
+            if (hKeyboardHook != IntPtr.Zero)
             {
                 retKeyboard = UnhookWindowsHookEx(hKeyboardHook);
-                hKeyboardHook = 0;
+                hKeyboardHook = IntPtr.Zero;
             }
 
-            if (!(retKeyboard)) throw new Exception("卸载钩子失败！");
+            if (!retKeyboard && throwOnError) throw new Exception("卸载钩子失败！");
         }
         //ToAscii职能的转换指定的虚拟键码和键盘状态的相应字符或字符
         [DllImport("user32")]
@@ -118,42 +123,44 @@ namespace CustomTranslator.Win
         private const int WM_SYSKEYDOWN = 0x104;//SYSKEYDOWN
         private const int WM_SYSKEYUP = 0x105;//SYSKEYUP
 
-        private int KeyboardHookProc(int nCode, Int32 wParam, IntPtr lParam)
+        private IntPtr KeyboardHookProc(int nCode, Int32 wParam, IntPtr lParam)
         {
             // 侦听键盘事件
             if ((nCode >= 0) && (KeyDownEvent != null || KeyUpEvent != null || KeyPressEvent != null))
             {
-                KeyboardHookStruct MyKeyboardHookStruct = (KeyboardHookStruct)Marshal.PtrToStructure(lParam, typeof(KeyboardHookStruct));
-                // raise KeyDown
-                if (KeyDownEvent != null && (wParam == WM_KEYDOWN || wParam == WM_SYSKEYDOWN))
+                KeyboardHookStruct? MyKeyboardHookStruct = Marshal.PtrToStructure<KeyboardHookStruct>(lParam);
+                if (MyKeyboardHookStruct != null)
                 {
-                    Keys keyData = (Keys)MyKeyboardHookStruct.vkCode;
-                    KeyEventArgs e = new KeyEventArgs(keyData);
-                    KeyDownEvent(this, e);
-                }
-
-                //键盘按下
-                if (KeyPressEvent != null && wParam == WM_KEYDOWN)
-                {
-                    byte[] keyState = new byte[256];
-                    GetKeyboardState(keyState);
-
-                    byte[] inBuffer = new byte[2];
-                    if (ToAscii(MyKeyboardHookStruct.vkCode, MyKeyboardHookStruct.scanCode, keyState, inBuffer, MyKeyboardHookStruct.flags) == 1)
+                    // raise KeyDown
+                    if (KeyDownEvent != null && (wParam == WM_KEYDOWN || wParam == WM_SYSKEYDOWN))
                     {
-                        KeyPressEventArgs e = new KeyPressEventArgs((char)inBuffer[0]);
-                        KeyPressEvent(this, e);
+                        Keys keyData = (Keys)MyKeyboardHookStruct.vkCode;
+                        KeyEventArgs e = new KeyEventArgs(keyData);
+                        KeyDownEvent(this, e);
+                    }
+
+                    //键盘按下
+                    if (KeyPressEvent != null && wParam == WM_KEYDOWN)
+                    {
+                        byte[] keyState = new byte[256];
+                        GetKeyboardState(keyState);
+
+                        byte[] inBuffer = new byte[2];
+                        if (ToAscii(MyKeyboardHookStruct.vkCode, MyKeyboardHookStruct.scanCode, keyState, inBuffer, MyKeyboardHookStruct.flags) == 1)
+                        {
+                            KeyPressEventArgs e = new KeyPressEventArgs((char)inBuffer[0]);
+                            KeyPressEvent(this, e);
+                        }
+                    }
+
+                    // 键盘抬起
+                    if (KeyUpEvent != null && (wParam == WM_KEYUP || wParam == WM_SYSKEYUP))
+                    {
+                        Keys keyData = (Keys)MyKeyboardHookStruct.vkCode;
+                        KeyEventArgs e = new KeyEventArgs(keyData);
+                        KeyUpEvent(this, e);
                     }
                 }
-
-                // 键盘抬起
-                if (KeyUpEvent != null && (wParam == WM_KEYUP || wParam == WM_SYSKEYUP))
-                {
-                    Keys keyData = (Keys)MyKeyboardHookStruct.vkCode;
-                    KeyEventArgs e = new KeyEventArgs(keyData);
-                    KeyUpEvent(this, e);
-                }
-
             }
             //如果返回1，则结束消息，这个消息到此为止，不再传递。
             //如果返回0或调用CallNextHookEx函数则消息出了这个钩子继续往下传递，也就是传给消息真正的接受者
@@ -161,7 +168,7 @@ namespace CustomTranslator.Win
         }
         ~KeyboardHook()
         {
-            Stop();
+            Stop(false);
         }
     }
 }

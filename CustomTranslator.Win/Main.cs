@@ -1,54 +1,127 @@
-﻿
 using AzureCognitive;
 using Microsoft.CognitiveServices.Speech;
 using Microsoft.CognitiveServices.Speech.Audio;
 using OpenAI_API;
 using System.ComponentModel;
 using System.Diagnostics;
+using System.Text;
 using System.Text.Json;
 
 namespace CustomTranslator.Win
 {
     public partial class Main : Form
     {
+        private static readonly HttpClient sharedHttpClient = new HttpClient
+        {
+            Timeout = TimeSpan.FromSeconds(15)
+        };
+
         private static bool ChinseToEnglish = false;
-        private string url = @"http://43.154.233.47/customtranslator/api/TextTranslator?text={0}&from={1}&to={2}&ChinseToEnglish={3}";
-        private string OpenAIKey = Environment.GetEnvironmentVariable("OpenAIKey");
-        private KeyboardHook k_hook;
+        private string azureEndpoint = "https://api.cognitive.microsofttranslator.com";
+        private string azureSubscriptionKey = "6ce115202ae949d39a36fe506777b502";
+        private string azureRegion = "eastasia";
+        private string customApiUrl = string.Empty;
+        private string? OpenAIKey = Environment.GetEnvironmentVariable("OpenAIKey")
+            ?? Environment.GetEnvironmentVariable("OPENAI_API_KEY");
+
+        private KeyboardHook? k_hook;
         private string currentKey = string.Empty;
         private DateTime currentTime = DateTime.UtcNow;
-        OpenAIAPI openAIAPI = null;
+        private OpenAIAPI? openAIAPI = null;
+
         public Main()
         {
-            k_hook = new KeyboardHook();
-            k_hook.KeyDownEvent += new KeyEventHandler(hook_KeyDown);//钩住键按下
-            k_hook.Start();//安装键盘钩子
+            LoadLocalSettings();
             InitializeComponent();
-            openAIAPI = new OpenAIAPI(OpenAIKey);
+
+            try
+            {
+                k_hook = new KeyboardHook();
+                k_hook.KeyDownEvent += new KeyEventHandler(hook_KeyDown);//钩住键按下
+                k_hook.Start();//安装键盘钩子
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine($"KeyboardHook init failed: {ex.Message}");
+            }
+
+            if (!string.IsNullOrWhiteSpace(OpenAIKey))
+            {
+                openAIAPI = new OpenAIAPI(OpenAIKey);
+            }
+
+            this.FormClosing += Main_FormClosing;
+        }
+
+        private void LoadLocalSettings()
+        {
+            try
+            {
+                string configPath = Path.Combine(AppContext.BaseDirectory, "appsettings.json");
+                if (File.Exists(configPath))
+                {
+                    using var doc = JsonDocument.Parse(File.ReadAllText(configPath));
+                    var root = doc.RootElement;
+
+                    if (root.TryGetProperty("AzureTranslator", out var azureSection))
+                    {
+                        if (azureSection.TryGetProperty("Endpoint", out var ep) && !string.IsNullOrWhiteSpace(ep.GetString()))
+                            azureEndpoint = ep.GetString()!;
+                        if (azureSection.TryGetProperty("SubscriptionKey", out var sk) && !string.IsNullOrWhiteSpace(sk.GetString()))
+                            azureSubscriptionKey = sk.GetString()!;
+                        if (azureSection.TryGetProperty("Region", out var rg) && !string.IsNullOrWhiteSpace(rg.GetString()))
+                            azureRegion = rg.GetString()!;
+                    }
+
+                    if (root.TryGetProperty("CustomApiUrl", out var apiProp) && !string.IsNullOrWhiteSpace(apiProp.GetString()))
+                        customApiUrl = apiProp.GetString()!;
+
+                    if (root.TryGetProperty("OpenAIKey", out var aiProp) && !string.IsNullOrWhiteSpace(aiProp.GetString()))
+                        OpenAIKey = aiProp.GetString()!;
+                }
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine($"Failed to load appsettings.json: {ex.Message}");
+            }
+
+            var envAzureKey = Environment.GetEnvironmentVariable("AZURE_TRANSLATOR_KEY");
+            if (!string.IsNullOrWhiteSpace(envAzureKey))
+                azureSubscriptionKey = envAzureKey;
+
+            var envAzureRegion = Environment.GetEnvironmentVariable("AZURE_TRANSLATOR_REGION");
+            if (!string.IsNullOrWhiteSpace(envAzureRegion))
+                azureRegion = envAzureRegion;
+        }
+
+        private void Main_FormClosing(object? sender, FormClosingEventArgs e)
+        {
+            try
+            {
+                k_hook?.Stop();
+            }
+            catch
+            {
+                // Ignore hook cleanup errors on exit
+            }
         }
 
         private void hook_KeyDown(object? sender, KeyEventArgs e)
         {
-
-
-            if (e.KeyValue == (int)Keys.C && (int)Control.ModifierKeys == (int)Keys.Control)
+            if (e.KeyValue == (int)Keys.C && (Control.ModifierKeys & Keys.Control) == Keys.Control)
             {
                 if (currentKey == Keys.C.ToString() + Keys.Control.ToString() && (DateTime.UtcNow - currentTime).TotalMilliseconds < 500)
                 {
-                    btnPasteCommit_Click(null, null);
+                    btnPasteCommit_Click(this, EventArgs.Empty);
                     this.Activate();
                 }
                 currentKey = Keys.C.ToString() + Keys.Control.ToString();
                 currentTime = DateTime.UtcNow;
             }
-            else if (e.KeyValue == (int)Keys.Enter)
+            else if (e.KeyValue == (int)Keys.Enter && this.ContainsFocus)
             {
-                BackgroundWorker work = new BackgroundWorker();
-                work.DoWork += Work_DoWork;
-                work.RunWorkerAsync();
+                GetResultAsync();
             }
-
-
         }
 
         private void btnSwitch_Click(object sender, EventArgs e)
@@ -56,7 +129,7 @@ namespace CustomTranslator.Win
             ChinseToEnglish = !ChinseToEnglish;
             lab1.Text = ChinseToEnglish ? "中文" : "English";
             lab2.Text = ChinseToEnglish ? "English" : "中文";
-            if (!string.IsNullOrEmpty(richTextBox1.Text))
+            if (!string.IsNullOrWhiteSpace(richTextBox1.Text))
             {
                 GetResultAsync();
             }
@@ -77,69 +150,149 @@ namespace CustomTranslator.Win
         private void Work_DoWork(object? sender, DoWorkEventArgs e)
         {
             GetResponseFromAzure();
-            //GetAIResponse();
+            if (openAIAPI != null)
+            {
+                GetAIResponse();
+            }
+        }
+
+        private string GetInputText()
+        {
+            string inputText = string.Empty;
+            if (richTextBox1.InvokeRequired)
+            {
+                richTextBox1.Invoke(new MethodInvoker(delegate { inputText = richTextBox1.Text.Trim(); }));
+            }
+            else
+            {
+                inputText = richTextBox1.Text.Trim();
+            }
+            return inputText;
+        }
+
+        private static void SetRichText(RichTextBox box, string text)
+        {
+            if (box.IsDisposed) return;
+            if (box.InvokeRequired)
+            {
+                box.Invoke(new MethodInvoker(delegate { box.Text = text; }));
+            }
+            else
+            {
+                box.Text = text;
+            }
         }
 
         private void GetAIResponse()
         {
-            var chat = openAIAPI.Chat.CreateConversation();
+            if (openAIAPI == null) return;
 
-            string reichText1 = "";
-            if (richTextBox1.InvokeRequired)
+            string inputText = GetInputText();
+            if (string.IsNullOrWhiteSpace(inputText)) return;
+
+            try
             {
-                richTextBox1.Invoke(new MethodInvoker(delegate { reichText1 = richTextBox1.Text.Trim('\n'); }));
+                var chat = openAIAPI.Chat.CreateConversation();
+                // now let's ask it a question'
+                chat.AppendUserInput(inputText);
+                // and get the response
+                string response = chat.GetResponseFromChatbotAsync().GetAwaiter().GetResult();
+                SetRichText(this.richTextBox3, response);
             }
-            // now let's ask it a question'
-            chat.AppendUserInput(reichText1);
-            // and get the response
-            string response = chat.GetResponseFromChatbotAsync().GetAwaiter().GetResult();
-            this.richTextBox3.Text = response;
-
+            catch (Exception ex)
+            {
+                SetRichText(this.richTextBox3, $"OpenAI 调用失败: {ex.Message}");
+            }
         }
 
         private void GetResponseFromAzure()
         {
-            string reichText1 = "";
-            //string reichText2 = "";
-            if (richTextBox1.InvokeRequired)
+            string inputText = GetInputText();
+            if (string.IsNullOrWhiteSpace(inputText))
             {
-                richTextBox1.Invoke(new MethodInvoker(delegate { reichText1 = richTextBox1.Text.Trim('\n'); }));
+                return;
             }
-            using (var httpClient = new HttpClient())
-            {
 
-                var urlReal = new Uri(string.Format(url, reichText1, ChinseToEnglish ? "zh-hans" : "en", !ChinseToEnglish ? "zh-hans" : "en", ChinseToEnglish));
-                var response = httpClient.GetAsync(urlReal).Result;
-                var data = response.Content.ReadAsStringAsync().Result;
-                var dataObj = JsonSerializer.Deserialize<List<TranslationsResponse>>(data);
-                if (richTextBox2.InvokeRequired)
+            string fromLang = ChinseToEnglish ? "zh-Hans" : "en";
+            string toLang = ChinseToEnglish ? "en" : "zh-Hans";
+
+            try
+            {
+                string data;
+                if (!string.IsNullOrWhiteSpace(customApiUrl))
                 {
-                    richTextBox2.Invoke(new MethodInvoker(delegate
-                    {
-                        richTextBox2.Text = dataObj?.FirstOrDefault()?.translations?.Where(x => x.to == (!ChinseToEnglish ? "zh-Hans" : "en")).FirstOrDefault()?.text;
-                    }));
+                    var urlReal = new Uri(string.Format(
+                        customApiUrl,
+                        Uri.EscapeDataString(inputText),
+                        ChinseToEnglish ? "zh-hans" : "en",
+                        !ChinseToEnglish ? "zh-hans" : "en",
+                        ChinseToEnglish));
+                    using var response = sharedHttpClient.GetAsync(urlReal).GetAwaiter().GetResult();
+                    response.EnsureSuccessStatusCode();
+                    data = response.Content.ReadAsStringAsync().GetAwaiter().GetResult();
                 }
+                else
+                {
+                    string route = $"{azureEndpoint.TrimEnd('/')}/translate?api-version=3.0&from={fromLang}&to={toLang}";
+                    object[] body = new object[] { new { Text = inputText } };
+                    string requestBody = JsonSerializer.Serialize(body);
+
+                    using var request = new HttpRequestMessage(HttpMethod.Post, new Uri(route))
+                    {
+                        Content = new StringContent(requestBody, Encoding.UTF8, "application/json")
+                    };
+                    request.Headers.Add("Ocp-Apim-Subscription-Key", azureSubscriptionKey);
+                    if (!string.IsNullOrWhiteSpace(azureRegion))
+                    {
+                        request.Headers.Add("Ocp-Apim-Subscription-Region", azureRegion);
+                    }
+
+                    using var response = sharedHttpClient.SendAsync(request).GetAwaiter().GetResult();
+                    data = response.Content.ReadAsStringAsync().GetAwaiter().GetResult();
+                    if (!response.IsSuccessStatusCode)
+                    {
+                        SetRichText(richTextBox2, $"翻译接口返回错误 ({(int)response.StatusCode}): {data}");
+                        return;
+                    }
+                }
+
+                var dataObj = JsonSerializer.Deserialize<List<TranslationsResponse>>(data);
+                var translated = dataObj?
+                    .FirstOrDefault()?
+                    .translations?
+                    .FirstOrDefault(x => string.Equals(x.to, toLang, StringComparison.OrdinalIgnoreCase))?
+                    .text
+                    ?? dataObj?.FirstOrDefault()?.translations?.FirstOrDefault()?.text
+                    ?? string.Empty;
+
+                SetRichText(richTextBox2, translated);
+            }
+            catch (Exception ex)
+            {
+                SetRichText(richTextBox2, $"翻译请求失败: {ex.Message}");
             }
         }
 
-        private void btnPasteCommit_Click(object sender, EventArgs e)
+        private void btnPasteCommit_Click(object? sender, EventArgs e)
         {
-            IDataObject iData = Clipboard.GetDataObject();
-            if (iData.GetDataPresent(DataFormats.Text))
+            IDataObject? iData = Clipboard.GetDataObject();
+            if (iData != null && iData.GetDataPresent(DataFormats.Text))
             {
                 //如果剪贴板中的数据是文本格式 
-                string text = (string)iData.GetData(DataFormats.Text);//检索与指定格式相关联的数据 
-                text = text.Replace("\r\n", " ");
-                this.richTextBox1.Text = text;
+                string? text = iData.GetData(DataFormats.Text) as string;//检索与指定格式相关联的数据 
+                if (text != null)
+                {
+                    text = text.Replace("\r\n", " ").Replace("\n", " ");
+                    this.richTextBox1.Text = text;
+                }
             }
             else
             {
                 MessageBox.Show("目前剪贴板中数据不可转换为文本", "错误");
+                return;
             }
 
-            BackgroundWorker work = new BackgroundWorker();
-            work.DoWork += Work_DoWork;
-            work.RunWorkerAsync();
+            GetResultAsync();
         }
 
         private async void btnListen_Click(object sender, EventArgs e)
