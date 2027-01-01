@@ -37,6 +37,8 @@ namespace CustomTranslator.Win
         private bool isAlwaysOnTop = false;
         private bool isTranslating = false;
         private int translateRequestSeq = 0;
+        private readonly TranslationHistoryService historyService = new TranslationHistoryService();
+        private HistoryForm? historyForm = null;
 
         private ThemePalette CurrentTheme => isDarkMode ? ThemePalette.Dark : ThemePalette.Light;
 
@@ -45,6 +47,7 @@ namespace CustomTranslator.Win
         private Label lblAppTitle = null!;
         private Label lblVersionBadge = null!;
         private RoundedButton btnSwitch = null!;
+        private RoundedButton btnHistory = null!;
         private RoundedButton btnTopMost = null!;
         private RoundedButton btnTheme = null!;
 
@@ -174,6 +177,16 @@ namespace CustomTranslator.Win
             };
             btnSwitch.Click += btnSwitch_Click;
 
+            btnHistory = new RoundedButton
+            {
+                Text = "历史",
+                Size = new Size(58, 32),
+                CornerRadius = 8,
+                Font = new Font("Microsoft YaHei UI", 8.8F, FontStyle.Regular),
+                Margin = new Padding(0, 0, 8, 0)
+            };
+            btnHistory.Click += btnHistory_Click;
+
             btnTopMost = new RoundedButton
             {
                 Text = "置顶",
@@ -195,6 +208,7 @@ namespace CustomTranslator.Win
             btnTheme.Click += btnTheme_Click;
 
             headerActions.Controls.Add(btnSwitch);
+            headerActions.Controls.Add(btnHistory);
             headerActions.Controls.Add(btnTopMost);
             headerActions.Controls.Add(btnTheme);
 
@@ -578,6 +592,8 @@ namespace CustomTranslator.Win
             btnSwitch.ForeColor = t.BadgeText;
             btnSwitch.BorderColor = t.CardBorder;
 
+            StyleSecondaryButton(btnHistory, t);
+
             StyleSecondaryButton(btnTopMost, t);
             if (isAlwaysOnTop)
             {
@@ -630,6 +646,7 @@ namespace CustomTranslator.Win
             }
 
             this.Invalidate(true);
+            historyForm?.ApplyTheme(t);
         }
 
         private static void StyleCard(RoundedCardPanel card, ThemePalette t)
@@ -652,6 +669,42 @@ namespace CustomTranslator.Win
         {
             box.BackColor = t.CardBg;
             box.ForeColor = t.TextPrimary;
+        }
+
+        private void btnHistory_Click(object? sender, EventArgs e)
+        {
+            if (historyForm != null && !historyForm.IsDisposed)
+            {
+                historyForm.RefreshHistory();
+                if (historyForm.WindowState == FormWindowState.Minimized)
+                {
+                    historyForm.WindowState = FormWindowState.Normal;
+                }
+                historyForm.Activate();
+                return;
+            }
+
+            historyForm = new HistoryForm(historyService, CurrentTheme, LoadHistoryItem);
+            historyForm.FormClosed += (s, args) => historyForm = null;
+            historyForm.Show(this);
+        }
+
+        private void LoadHistoryItem(TranslationHistoryItem item)
+        {
+            ChinseToEnglish = string.Equals(item.FromLang, "zh-Hans", StringComparison.OrdinalIgnoreCase);
+            btnSwitch.Text = ChinseToEnglish ? "中文 ⇄ English" : "English ⇄ 中文";
+            lab1.Text = ChinseToEnglish ? "原文 · 中文" : "原文 · English";
+            lab2.Text = ChinseToEnglish ? "译文 · English" : "译文 · 中文";
+
+            richTextBox1.Text = item.SourceText;
+            richTextBox2.Text = item.TranslatedText;
+            lblLatency.Text = item.LatencyMs > 0 ? $"{item.LatencyMs} ms (历史)" : "历史记录";
+
+            if (this.WindowState == FormWindowState.Minimized)
+            {
+                this.WindowState = FormWindowState.Normal;
+            }
+            this.Activate();
         }
 
         private void btnTopMost_Click(object? sender, EventArgs e)
@@ -925,6 +978,8 @@ namespace CustomTranslator.Win
                 return;
             }
 
+            string fromLang = ChinseToEnglish ? "zh-Hans" : "en";
+            string toLang = ChinseToEnglish ? "en" : "zh-Hans";
             int seq = Interlocked.Increment(ref translateRequestSeq);
             isTranslating = true;
             btnSubmit.Enabled = false;
@@ -934,12 +989,18 @@ namespace CustomTranslator.Win
             var sw = Stopwatch.StartNew();
             try
             {
-                string translated = await Task.Run(() => FetchAzureTranslation(inputText));
+                var (translated, isSuccess) = await Task.Run(() => FetchAzureTranslation(inputText, fromLang, toLang));
                 sw.Stop();
                 if (!this.IsDisposed && seq == translateRequestSeq)
                 {
                     richTextBox2.Text = translated;
                     lblLatency.Text = $"{sw.ElapsedMilliseconds} ms";
+
+                    if (isSuccess && !string.IsNullOrWhiteSpace(translated))
+                    {
+                        historyService.AddOrUpdate(fromLang, toLang, inputText, translated, sw.ElapsedMilliseconds);
+                        historyForm?.RefreshHistory();
+                    }
                 }
             }
             catch (Exception ex)
@@ -967,20 +1028,18 @@ namespace CustomTranslator.Win
             }
         }
 
-        private string FetchAzureTranslation(string inputText)
+        private (string Text, bool Success) FetchAzureTranslation(string inputText, string fromLang, string toLang)
         {
-            string fromLang = ChinseToEnglish ? "zh-Hans" : "en";
-            string toLang = ChinseToEnglish ? "en" : "zh-Hans";
-
             string data;
             if (!string.IsNullOrWhiteSpace(customApiUrl))
             {
+                bool isZhToEn = string.Equals(fromLang, "zh-Hans", StringComparison.OrdinalIgnoreCase);
                 var urlReal = new Uri(string.Format(
                     customApiUrl,
                     Uri.EscapeDataString(inputText),
-                    ChinseToEnglish ? "zh-hans" : "en",
-                    !ChinseToEnglish ? "zh-hans" : "en",
-                    ChinseToEnglish));
+                    isZhToEn ? "zh-hans" : "en",
+                    !isZhToEn ? "zh-hans" : "en",
+                    isZhToEn));
                 using var response = sharedHttpClient.GetAsync(urlReal).GetAwaiter().GetResult();
                 response.EnsureSuccessStatusCode();
                 data = response.Content.ReadAsStringAsync().GetAwaiter().GetResult();
@@ -1005,18 +1064,19 @@ namespace CustomTranslator.Win
                 data = response.Content.ReadAsStringAsync().GetAwaiter().GetResult();
                 if (!response.IsSuccessStatusCode)
                 {
-                    return $"翻译接口返回错误 ({(int)response.StatusCode}): {data}";
+                    return ($"翻译接口返回错误 ({(int)response.StatusCode}): {data}", false);
                 }
             }
 
             var dataObj = JsonSerializer.Deserialize<List<TranslationsResponse>>(data);
-            return dataObj?
+            string translated = dataObj?
                 .FirstOrDefault()?
                 .translations?
                 .FirstOrDefault(x => string.Equals(x.to, toLang, StringComparison.OrdinalIgnoreCase))?
                 .text
                 ?? dataObj?.FirstOrDefault()?.translations?.FirstOrDefault()?.text
                 ?? string.Empty;
+            return (translated, true);
         }
 
         private async Task FetchOpenAIResponseAsync(string inputText, int seq)
