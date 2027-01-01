@@ -24,6 +24,8 @@ namespace CustomTranslator.Win
         private string azureSubscriptionKey = "6ce115202ae949d39a36fe506777b502";
         private string azureRegion = "eastasia";
         private string updateManifestUrl = UpdateService.DefaultPrimaryManifestUrl;
+        private string historyApiUrl = "https://moyouok.com/customtranslator-api";
+        private string historyApiKey = "f1909e130653717154961ffe0bf2648963dcbaa4f9fd2c74";
         private string customApiUrl = string.Empty;
         private string? OpenAIKey = Environment.GetEnvironmentVariable("OpenAIKey")
             ?? Environment.GetEnvironmentVariable("OPENAI_API_KEY");
@@ -758,6 +760,7 @@ namespace CustomTranslator.Win
 
         private async void Main_Shown(object? sender, EventArgs e)
         {
+            _ = historyService.SyncAllToRemoteAsync();
             await Task.Delay(1200);
             await CheckAndPromptUpdateAsync(isManual: false);
         }
@@ -899,6 +902,12 @@ namespace CustomTranslator.Win
                     if (root.TryGetProperty("UpdateManifestUrl", out var updProp) && !string.IsNullOrWhiteSpace(updProp.GetString()))
                         updateManifestUrl = updProp.GetString()!;
 
+                    if (root.TryGetProperty("HistoryApiUrl", out var histUrlProp) && !string.IsNullOrWhiteSpace(histUrlProp.GetString()))
+                        historyApiUrl = histUrlProp.GetString()!;
+
+                    if (root.TryGetProperty("HistoryApiKey", out var histKeyProp) && !string.IsNullOrWhiteSpace(histKeyProp.GetString()))
+                        historyApiKey = histKeyProp.GetString()!;
+
                     if (root.TryGetProperty("CustomApiUrl", out var apiProp) && !string.IsNullOrWhiteSpace(apiProp.GetString()))
                         customApiUrl = apiProp.GetString()!;
 
@@ -918,6 +927,16 @@ namespace CustomTranslator.Win
             var envAzureRegion = Environment.GetEnvironmentVariable("AZURE_TRANSLATOR_REGION");
             if (!string.IsNullOrWhiteSpace(envAzureRegion))
                 azureRegion = envAzureRegion;
+
+            var envHistoryUrl = Environment.GetEnvironmentVariable("HISTORY_API_URL");
+            if (!string.IsNullOrWhiteSpace(envHistoryUrl))
+                historyApiUrl = envHistoryUrl;
+
+            var envHistoryKey = Environment.GetEnvironmentVariable("HISTORY_API_KEY");
+            if (!string.IsNullOrWhiteSpace(envHistoryKey))
+                historyApiKey = envHistoryKey;
+
+            historyService.ConfigureRemote(historyApiUrl, historyApiKey);
         }
 
         private void Main_FormClosing(object? sender, FormClosingEventArgs e)
@@ -998,8 +1017,22 @@ namespace CustomTranslator.Win
 
                     if (isSuccess && !string.IsNullOrWhiteSpace(translated))
                     {
-                        historyService.AddOrUpdate(fromLang, toLang, inputText, translated, sw.ElapsedMilliseconds);
-                        historyForm?.RefreshHistory();
+                        long elapsedMs = sw.ElapsedMilliseconds;
+                        _ = Task.Run(() =>
+                        {
+                            historyService.AddOrUpdate(fromLang, toLang, inputText, translated, elapsedMs);
+                            if (!this.IsDisposed && historyForm != null && !historyForm.IsDisposed)
+                            {
+                                try
+                                {
+                                    BeginInvoke(new MethodInvoker(() => historyForm?.RefreshHistory()));
+                                }
+                                catch
+                                {
+                                    // Ignore if window is closing
+                                }
+                            }
+                        });
                     }
                 }
             }

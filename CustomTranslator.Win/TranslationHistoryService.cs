@@ -1,3 +1,4 @@
+using System.Net.Http.Json;
 using System.Text.Json;
 
 namespace CustomTranslator.Win
@@ -17,10 +18,17 @@ namespace CustomTranslator.Win
     {
         public const int DefaultMaxItems = 200;
 
+        private static readonly HttpClient SyncHttpClient = new()
+        {
+            Timeout = TimeSpan.FromSeconds(5)
+        };
+
         private readonly string _filePath;
         private readonly int _maxItems;
         private readonly object _syncLock = new();
         private readonly List<TranslationHistoryItem> _items = new();
+        private string _remoteApiUrl = string.Empty;
+        private string _remoteApiKey = string.Empty;
 
         private static readonly JsonSerializerOptions JsonOptions = new()
         {
@@ -37,6 +45,12 @@ namespace CustomTranslator.Win
         }
 
         public string FilePath => _filePath;
+
+        public void ConfigureRemote(string? apiUrl, string? apiKey)
+        {
+            _remoteApiUrl = (apiUrl ?? string.Empty).Trim().TrimEnd('/');
+            _remoteApiKey = (apiKey ?? string.Empty).Trim();
+        }
 
         public static string GetDefaultFilePath()
         {
@@ -79,6 +93,7 @@ namespace CustomTranslator.Win
         {
             string normalizedSource = sourceText.Trim();
             string normalizedTarget = translatedText.Trim();
+            TranslationHistoryItem entry;
 
             lock (_syncLock)
             {
@@ -87,7 +102,7 @@ namespace CustomTranslator.Win
                     string.Equals(item.ToLang, toLang, StringComparison.OrdinalIgnoreCase) &&
                     string.Equals(item.SourceText, normalizedSource, StringComparison.Ordinal));
 
-                var entry = new TranslationHistoryItem
+                entry = new TranslationHistoryItem
                 {
                     Id = Guid.NewGuid().ToString("N"),
                     Timestamp = DateTimeOffset.UtcNow,
@@ -106,8 +121,11 @@ namespace CustomTranslator.Win
                 }
 
                 SaveUnsafe();
-                return entry;
             }
+
+            // Fire-and-forget remote sync so translation latency is never affected
+            _ = PushItemRemoteAsync(entry);
+            return entry;
         }
 
         public bool Delete(string id)
@@ -117,16 +135,21 @@ namespace CustomTranslator.Win
                 return false;
             }
 
+            bool removed;
             lock (_syncLock)
             {
-                int removed = _items.RemoveAll(item => string.Equals(item.Id, id, StringComparison.Ordinal));
-                if (removed > 0)
+                removed = _items.RemoveAll(item => string.Equals(item.Id, id, StringComparison.Ordinal)) > 0;
+                if (removed)
                 {
                     SaveUnsafe();
-                    return true;
                 }
-                return false;
             }
+
+            if (removed)
+            {
+                _ = DeleteRemoteAsync(id);
+            }
+            return removed;
         }
 
         public void Clear()
@@ -139,6 +162,72 @@ namespace CustomTranslator.Win
                 }
                 _items.Clear();
                 SaveUnsafe();
+            }
+        }
+
+        public async Task SyncAllToRemoteAsync()
+        {
+            if (string.IsNullOrWhiteSpace(_remoteApiUrl)) return;
+
+            var snapshot = GetAll();
+            if (snapshot.Count == 0) return;
+
+            try
+            {
+                using var request = new HttpRequestMessage(HttpMethod.Post, $"{_remoteApiUrl}/api/history/batch")
+                {
+                    Content = JsonContent.Create(new { items = snapshot })
+                };
+                if (!string.IsNullOrWhiteSpace(_remoteApiKey))
+                {
+                    request.Headers.Add("X-Api-Key", _remoteApiKey);
+                }
+                using var _ = await SyncHttpClient.SendAsync(request).ConfigureAwait(false);
+            }
+            catch
+            {
+                // Silent fail: remote DB sync must never disrupt translation UX
+            }
+        }
+
+        private async Task PushItemRemoteAsync(TranslationHistoryItem item)
+        {
+            if (string.IsNullOrWhiteSpace(_remoteApiUrl)) return;
+
+            try
+            {
+                using var request = new HttpRequestMessage(HttpMethod.Post, $"{_remoteApiUrl}/api/history")
+                {
+                    Content = JsonContent.Create(item)
+                };
+                if (!string.IsNullOrWhiteSpace(_remoteApiKey))
+                {
+                    request.Headers.Add("X-Api-Key", _remoteApiKey);
+                }
+                using var _ = await SyncHttpClient.SendAsync(request).ConfigureAwait(false);
+            }
+            catch
+            {
+                // Silent fail: offline/network errors never affect translation speed
+            }
+        }
+
+        private async Task DeleteRemoteAsync(string id)
+        {
+            if (string.IsNullOrWhiteSpace(_remoteApiUrl)) return;
+
+            try
+            {
+                using var request = new HttpRequestMessage(HttpMethod.Delete, $"{_remoteApiUrl}/api/history/{Uri.EscapeDataString(id)}");
+                if (!string.IsNullOrWhiteSpace(_remoteApiKey))
+                {
+                    request.Headers.Add("X-Api-Key", _remoteApiKey);
+                }
+                using var _ = await SyncHttpClient.SendAsync(request).ConfigureAwait(false);
+            }
+            catch
+            {
+                // Silent fail
             }
         }
 
@@ -169,7 +258,6 @@ namespace CustomTranslator.Win
             }
             catch
             {
-                // Ignore corrupted history file and start fresh
                 _items.Clear();
             }
         }

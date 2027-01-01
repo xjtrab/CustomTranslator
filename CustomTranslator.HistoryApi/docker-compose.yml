@@ -1,0 +1,18 @@
+services:
+  history-api:
+    build: .
+    image: customtranslator-history-api:latest
+    container_name: customtranslator-history-api
+    restart: unless-stopped
+    env_file:
+      - .env
+    volumes:
+      - ./data:/app/data
+    networks:
+      - motobook-network
+    mem_limit: 256m
+
+networks:
+  motobook-network:
+    external: true
+    name: motobook_motobook-network

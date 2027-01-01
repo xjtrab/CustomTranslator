@@ -1,10 +1,8 @@
-﻿
+
 Microsoft Visual Studio Solution File, Format Version 12.00
 # Visual Studio Version 17
 VisualStudioVersion = 17.2.32630.192
 MinimumVisualStudioVersion = 10.0.40219.1
-Project("{9A19103F-16F7-4668-BE54-9A1E7A4F7556}") = "CustomTranslator.API", "CustomTranslator.API\CustomTranslator.API.csproj", "{C5274A48-AB51-4791-8F92-0602C79116C3}"
-EndProject
 Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "Providers", "Providers", "{964C89D4-04B9-49C2-8837-C1147A936C99}"
 EndProject
 Project("{9A19103F-16F7-4668-BE54-9A1E7A4F7556}") = "AzureCognitive", "AzureCognitive\AzureCognitive.csproj", "{1FBC57E6-E95D-4BB1-94AF-8C0432AD1E2D}"
@@ -24,10 +22,6 @@ Global
 		Release|Any CPU = Release|Any CPU
 	EndGlobalSection
 	GlobalSection(ProjectConfigurationPlatforms) = postSolution
-		{C5274A48-AB51-4791-8F92-0602C79116C3}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
-		{C5274A48-AB51-4791-8F92-0602C79116C3}.Debug|Any CPU.Build.0 = Debug|Any CPU
-		{C5274A48-AB51-4791-8F92-0602C79116C3}.Release|Any CPU.ActiveCfg = Release|Any CPU
-		{C5274A48-AB51-4791-8F92-0602C79116C3}.Release|Any CPU.Build.0 = Release|Any CPU
 		{1FBC57E6-E95D-4BB1-94AF-8C0432AD1E2D}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
 		{1FBC57E6-E95D-4BB1-94AF-8C0432AD1E2D}.Debug|Any CPU.Build.0 = Debug|Any CPU
 		{1FBC57E6-E95D-4BB1-94AF-8C0432AD1E2D}.Release|Any CPU.ActiveCfg = Release|Any CPU
